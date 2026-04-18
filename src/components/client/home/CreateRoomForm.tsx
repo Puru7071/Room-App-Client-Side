@@ -2,14 +2,21 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { generateRoomId } from "@/lib/room-id";
+import toast from "react-hot-toast";
+import {
+  ensureAnonymousUser,
+  getAnonymousUserId,
+  getDisplayName,
+} from "@/lib/anonymous-user";
+import { useCreateRoom } from "@/hooks/use-create-room";
 
 export function CreateRoomForm() {
   const router = useRouter();
+  const { createRoom, pending } = useCreateRoom();
   const [roomName, setRoomName] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const trimmed = roomName.trim();
     if (!trimmed) {
@@ -17,14 +24,35 @@ export function CreateRoomForm() {
       return;
     }
     setError(null);
-    const roomId = generateRoomId();
-    router.push(`/room/${roomId}?name=${encodeURIComponent(trimmed)}`);
+
+    ensureAnonymousUser();
+    const creatorId = getAnonymousUserId();
+    const creatorName = getDisplayName().trim() || "Guest";
+
+    if (!creatorId) {
+      const msg =
+        "Could not read your profile id. Check storage permissions and try again.";
+      setError(msg);
+      toast.error(msg);
+      return;
+    }
+
+    const result = await createRoom(trimmed, creatorId, creatorName);
+    if (!result.ok) {
+      setError(result.error);
+      toast.error(result.error);
+      return;
+    }
+
+    router.push(
+      `/room/${result.roomId}?name=${encodeURIComponent(trimmed)}`,
+    );
   }
 
   return (
     <form
       id="create-room"
-      onSubmit={handleSubmit}
+      onSubmit={(e) => void handleSubmit(e)}
       className="flex w-full min-w-0 max-w-[min(100%,18.5rem)] flex-col gap-0 sm:max-w-[20rem]"
       noValidate
     >
@@ -47,9 +75,10 @@ export function CreateRoomForm() {
         />
         <button
           type="submit"
-          className="inline-flex shrink-0 cursor-pointer items-center justify-center self-stretch rounded-r-2xl border-l border-white/15 bg-gradient-to-b from-sky-500 via-blue-600 to-indigo-700 px-3 text-sm font-semibold tracking-tight text-white shadow-[0_10px_26px_-8px_rgba(37,99,235,0.45),inset_0_1px_0_rgba(255,255,255,0.14)] outline-none ring-0 transition hover:brightness-110 active:brightness-95 focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0 sm:px-3.5 sm:text-[15px]"
+          disabled={pending}
+          className="inline-flex shrink-0 cursor-pointer items-center justify-center self-stretch rounded-r-2xl border-l border-white/15 bg-gradient-to-b from-sky-500 via-blue-600 to-indigo-700 px-3 text-sm font-semibold tracking-tight text-white shadow-[0_10px_26px_-8px_rgba(37,99,235,0.45),inset_0_1px_0_rgba(255,255,255,0.14)] outline-none ring-0 transition hover:brightness-110 active:brightness-95 focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0 enabled:cursor-pointer disabled:cursor-wait disabled:opacity-80 sm:px-3.5 sm:text-[15px]"
         >
-          Create room
+          {pending ? "Creating…" : "Create room"}
         </button>
       </div>
       <div className="flex min-h-[3.25rem] w-full max-w-[min(100%,18.5rem)] items-start justify-center sm:max-w-[20rem]">
