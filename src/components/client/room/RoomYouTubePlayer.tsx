@@ -13,6 +13,10 @@ type RoomYouTubePlayerProps = {
   defaultVideoId?: string;
   /** Current user video while `phase === "playing"` */
   videoId?: string | null;
+  /** Firestore queue row id — with `playbackInstance`, forces remount when replaying the same YouTube id */
+  clipId?: string | null;
+  /** From room state; bumps when `nowPlaying` clip changes (including revisit from past). */
+  playbackInstance?: number;
   onCueEnded: () => void;
 };
 
@@ -32,6 +36,8 @@ export function RoomYouTubePlayer({
   phase,
   defaultVideoId = DEFAULT_ROOM_YOUTUBE_VIDEO_ID,
   videoId,
+  clipId = null,
+  playbackInstance = 0,
   onCueEnded,
 }: RoomYouTubePlayerProps) {
   const defaultSrc = useMemo(
@@ -71,10 +77,12 @@ export function RoomYouTubePlayer({
     return null;
   }
 
+  const playerMountKey = `${videoId}:${clipId ?? ""}:${playbackInstance}`;
+
   return (
     <div className="aspect-video w-full overflow-hidden rounded-xl border border-border bg-black shadow-sm [&>div]:h-full [&>div]:w-full">
       <YouTube
-        key={videoId}
+        key={playerMountKey}
         videoId={videoId}
         title="Now playing"
         opts={USER_OPTS}

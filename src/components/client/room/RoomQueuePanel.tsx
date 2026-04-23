@@ -3,7 +3,11 @@
 import { useEffect, useMemo, useState } from "react";
 import { AppIcon } from "@/components/icons/AppIcon";
 import type { RoomQueueEntry } from "@/lib/room-queue";
-import { youtubeThumbnailUrl, youtubeWatchUrl } from "@/lib/youtube";
+import {
+  formatYouTubeDuration,
+  youtubeThumbnailUrl,
+  youtubeWatchUrl,
+} from "@/lib/youtube";
 
 type QueueJumpPayload =
   | { zone: "past"; index: number }
@@ -54,6 +58,49 @@ function useYouTubeOEmbedTitle(videoId: string) {
   return title;
 }
 
+const youtubeDurationCache = new Map<string, Promise<number | null>>();
+
+function fetchYoutubeDurationSeconds(videoId: string): Promise<number | null> {
+  const existing = youtubeDurationCache.get(videoId);
+  if (existing) return existing;
+
+  const p = fetch(
+    `/api/youtube/video-duration?id=${encodeURIComponent(videoId)}`,
+  )
+    .then(async (r) => {
+      if (!r.ok) return null;
+      const data = (await r.json()) as { durationSeconds?: unknown };
+      const s = data.durationSeconds;
+      return typeof s === "number" && Number.isFinite(s) ? s : null;
+    })
+    .catch(() => null)
+    .then((result) => {
+      if (result === null) youtubeDurationCache.delete(videoId);
+      return result;
+    });
+
+  youtubeDurationCache.set(videoId, p);
+  return p;
+}
+
+function useYouTubeVideoDuration(videoId: string) {
+  const [label, setLabel] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLabel(null);
+    fetchYoutubeDurationSeconds(videoId).then((seconds) => {
+      if (cancelled || seconds === null) return;
+      setLabel(formatYouTubeDuration(seconds));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [videoId]);
+
+  return label;
+}
+
 function QueueListRow({
   entry,
   kind,
@@ -64,13 +111,14 @@ function QueueListRow({
   onActivate?: () => void;
 }) {
   const title = useYouTubeOEmbedTitle(entry.videoId);
+  const durationLabel = useYouTubeVideoDuration(entry.videoId);
 
   const rowClass =
     kind === "now"
-      ? "bg-[#1f1b12] hover:bg-[#252016]"
+      ? "bg-amber-500/[0.12] hover:bg-amber-500/[0.16] dark:bg-[#1f1b12] dark:hover:bg-[#252016]"
       : kind === "past"
-        ? "bg-[#0f0f0f] opacity-[0.72] hover:opacity-90"
-        : "bg-[#0f0f0f] hover:bg-zinc-900/90";
+        ? "bg-card opacity-[0.92] hover:opacity-100 dark:bg-[#0f0f0f] dark:opacity-[0.72] dark:hover:opacity-90"
+        : "bg-card hover:bg-zinc-50/90 dark:bg-[#0f0f0f] dark:hover:bg-zinc-900/90";
 
   /** Fixed width so “now” play glyph lines up with past/upcoming thumbnails. */
   const playColumnClass = "flex w-5 shrink-0 items-center justify-center self-center";
@@ -82,12 +130,12 @@ function QueueListRow({
           {kind === "now" ? (
             <AppIcon
               icon="ri:play-fill"
-              className="h-4 w-4 text-white"
+              className="h-4 w-4 text-foreground dark:text-white"
               aria-hidden
             />
           ) : null}
         </div>
-        <div className="relative h-18 w-20 shrink-0 overflow-hidden rounded-md bg-zinc-900 sm:h-[3.9rem] sm:w-27">
+        <div className="relative h-18 w-20 shrink-0 overflow-hidden rounded-md bg-zinc-200 dark:bg-zinc-900 sm:h-[3.9rem] sm:w-27">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={youtubeThumbnailUrl(entry.videoId, "mqdefault")}
@@ -97,18 +145,28 @@ function QueueListRow({
             }`}
             loading="lazy"
           />
+          {durationLabel ? (
+            <span
+              className="pointer-events-none absolute bottom-1 right-1 rounded-sm bg-black/85 px-[5px] py-[3px] text-[10px] font-semibold leading-none tracking-tight text-white tabular-nums shadow-sm sm:bottom-1.5 sm:right-1.5 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
+              aria-hidden
+            >
+              {durationLabel}
+            </span>
+          ) : null}
         </div>
       </div>
 
       <div className="min-w-0 flex-1 self-center">
         <p
           className={`line-clamp-2 text-sm font-semibold leading-snug ${
-            kind === "past" ? "text-zinc-400" : "text-white"
+            kind === "past"
+              ? "text-foreground/80 dark:text-zinc-400"
+              : "text-foreground dark:text-white"
           }`}
         >
           {title ?? "\u00a0"}
         </p>
-        <p className="mt-1 truncate text-xs text-[#aaaaaa]">
+        <p className="mt-1 truncate text-xs text-muted dark:text-[#aaaaaa]">
           Added by {entry.addedByName}
         </p>
       </div>
@@ -118,7 +176,7 @@ function QueueListRow({
   if (kind === "now" || !onActivate) {
     return (
       <div
-        className={`flex min-h-0 w-full items-stretch gap-2 py-2.5 pl-1 pr-2 ${rowClass}`}
+        className={`flex min-h-0 w-full items-stretch gap-2 py-2 pl-1 pr-0 ${rowClass}`}
       >
         {inner}
       </div>
@@ -129,7 +187,7 @@ function QueueListRow({
     <button
       type="button"
       onClick={onActivate}
-      className={`flex min-h-0 w-full cursor-pointer items-stretch gap-2 rounded-md py-2.5 pl-1 pr-2 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-zinc-500 focus-visible:ring-offset-0 ${rowClass}`}
+      className={`flex min-h-0 w-full cursor-pointer items-stretch gap-2 py-2 pl-1 pr-0 text-left transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent-blue/40 focus-visible:ring-offset-0 dark:focus-visible:ring-zinc-500 ${rowClass}`}
     >
       {inner}
     </button>
@@ -151,18 +209,18 @@ export function RoomQueuePanel({
       out.push({
         kind: "past",
         entry,
-        key: `past-${entry.videoId}-${i}`,
+        key: `past-${entry.clipId}-${i}`,
         pastIndex: i,
       });
     });
     if (sessionStarted && phase === "playing" && nowPlaying) {
-      out.push({ kind: "now", entry: nowPlaying, key: "now" });
+      out.push({ kind: "now", entry: nowPlaying, key: `now-${nowPlaying.clipId}` });
     }
     cues.forEach((entry, i) => {
       out.push({
         kind: "next",
         entry,
-        key: `next-${entry.videoId}-${i}`,
+        key: `next-${entry.clipId}-${i}`,
         cueIndex: i,
       });
     });
@@ -171,32 +229,32 @@ export function RoomQueuePanel({
 
   return (
     <div
-      className={`flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-zinc-800 bg-[#0f0f0f] text-zinc-100 shadow-sm ${className}`}
+      className={`flex h-full rounded-md min-h-0 flex-col overflow-hidden border border-border bg-zinc-100 text-foreground shadow-sm dark:border-zinc-800 dark:bg-[#0f0f0f] dark:text-zinc-100 ${className}`}
     >
-      <div className="flex shrink-0 items-center justify-start gap-2 px-2.5 py-2.5 sm:px-3">
+      <div className="flex shrink-0 items-center justify-start gap-2 py-2.5 pl-2.5 pr-0 sm:pl-3">
         <AppIcon
           icon="lucide:list-video"
-          className="h-5 w-5 shrink-0 text-zinc-400"
+          className="h-5 w-5 shrink-0 text-muted dark:text-zinc-400"
           aria-hidden
         />
-        <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+        <p className="text-xs font-semibold uppercase tracking-wide text-muted dark:text-zinc-500">
           Queue
         </p>
       </div>
 
-      <div className="room-queue-scroll min-h-0 flex-1 overflow-y-auto">
+      <div className="room-queue-scroll rounded-md min-h-0 flex-1 overflow-y-auto">
         {!sessionStarted ? (
-          <p className="px-4 py-8 text-center text-xs leading-relaxed text-zinc-500 sm:text-sm">
+          <p className="px-4 py-8 text-center text-xs leading-relaxed text-muted sm:text-sm dark:text-zinc-500">
             Add a YouTube link above.
           </p>
         ) : rows.length === 0 ? (
-          <p className="px-4 py-8 text-center text-xs leading-relaxed text-zinc-500 sm:text-sm">
+          <p className="px-4 py-8 text-center text-xs leading-relaxed text-muted sm:text-sm dark:text-zinc-500">
             {phase === "stopped"
               ? "Nothing playing. Add a link to start again."
               : "Queue is empty—add links from the bar above."}
           </p>
         ) : (
-          <ul className="list-none space-y-0.5 py-1.5 pl-0 pr-0.5 sm:py-2">
+          <ul className="list-none space-y-0 py-1.5 pl-0 pr-0 sm:py-2">
             {rows.map(({ kind, entry, key, pastIndex, cueIndex }) => (
               <li key={key} className="min-w-0">
                 <QueueListRow

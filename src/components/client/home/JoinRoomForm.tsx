@@ -2,14 +2,16 @@
 
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { getRoomJoinCheck } from "@/lib/firebase/room-document";
 import { parseRoomIdFromInput } from "@/lib/room-id";
 
 export function JoinRoomForm() {
   const router = useRouter();
   const [value, setValue] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     const roomId = parseRoomIdFromInput(value);
     if (!roomId) {
@@ -17,7 +19,23 @@ export function JoinRoomForm() {
       return;
     }
     setError(null);
-    router.push(`/room/${roomId}`);
+    setPending(true);
+    try {
+      const check = await getRoomJoinCheck(roomId);
+      if (check === "not_found") {
+        setError("No room exists with that ID.");
+        return;
+      }
+      if (check === "private") {
+        setError("This room is private. Invited join is not available yet.");
+        return;
+      }
+      router.push(`/room/${roomId}`);
+    } catch {
+      setError("Could not verify the room. Check your connection and try again.");
+    } finally {
+      setPending(false);
+    }
   }
 
   return (
@@ -36,6 +54,7 @@ export function JoinRoomForm() {
           type="text"
           name="joinRoom"
           value={value}
+          disabled={pending}
           onChange={(e) => {
             setValue(e.target.value);
             if (error) setError(null);
@@ -47,9 +66,10 @@ export function JoinRoomForm() {
         />
         <button
           type="submit"
-          className="inline-flex shrink-0 cursor-pointer items-center justify-center self-stretch rounded-r-2xl border-l border-white/15 bg-gradient-to-b from-violet-500 via-violet-600 to-purple-900 px-3 text-sm font-semibold tracking-tight text-white shadow-[0_10px_26px_-8px_rgba(139,92,246,0.45),inset_0_1px_0_rgba(255,255,255,0.14)] outline-none ring-0 transition hover:brightness-110 active:brightness-95 focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0 sm:px-3.5 sm:text-[15px]"
+          disabled={pending}
+          className="inline-flex shrink-0 cursor-pointer items-center justify-center self-stretch rounded-r-2xl border-l border-white/15 bg-gradient-to-b from-violet-500 via-violet-600 to-purple-900 px-3 text-sm font-semibold tracking-tight text-white shadow-[0_10px_26px_-8px_rgba(139,92,246,0.45),inset_0_1px_0_rgba(255,255,255,0.14)] outline-none ring-0 transition hover:brightness-110 active:brightness-95 focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0 enabled:cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 sm:px-3.5 sm:text-[15px]"
         >
-          Join room
+          {pending ? "Checking…" : "Join room"}
         </button>
       </div>
       <div className="flex min-h-[3.25rem] w-full max-w-[min(100%,18.5rem)] items-start justify-center sm:max-w-[20rem]">

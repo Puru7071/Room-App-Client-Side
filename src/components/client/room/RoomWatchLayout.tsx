@@ -43,7 +43,7 @@ export function RoomWatchLayout({ player, queue }: RoomWatchLayoutProps) {
 
   return (
     <div className="mx-auto flex min-h-0 w-full max-w-[1600px] flex-1 flex-col gap-4 px-4 py-4 sm:px-8 lg:flex-row lg:items-start lg:gap-x-6">
-      <div ref={playerRef} className="min-h-0 min-w-0 flex-1">
+      <div ref={playerRef} className="min-h-0 min-w-0 flex-1 overflow-visible">
         {player}
       </div>
       <div

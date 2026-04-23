@@ -1,10 +1,20 @@
 "use client";
 
-import { useCallback, useMemo, useReducer } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+import { DEFAULT_ROOM_YOUTUBE_VIDEO_ID } from "@/lib/app-constants";
 import toast from "react-hot-toast";
 import { useAnonymousUser } from "@/components/client/AnonymousUserProvider";
+import {
+  ensureRoomMemberForSession,
+  updateRoomPrivate,
+} from "@/lib/firebase/room-document";
+import { addRoomQueueEntry } from "@/lib/firebase/room-queue-document";
 import { extractYouTubeVideoId } from "@/lib/youtube";
+import { useRoomDocument } from "@/hooks/use-room-document";
+import { useRoomMembers } from "@/hooks/use-room-members";
+import { useRoomQueueSubscription } from "@/hooks/use-room-queue-subscription";
 import type { RoomQueueEntry } from "@/lib/room-queue";
+import { RoomAmbientBackdrop } from "./RoomAmbientBackdrop";
 import { RoomPageHeader } from "./RoomPageHeader";
 import { RoomQueuePanel } from "./RoomQueuePanel";
 import { RoomWatchLayout } from "./RoomWatchLayout";
@@ -21,6 +31,11 @@ type RoomWatchState = {
   cues: RoomQueueEntry[];
   past: RoomQueueEntry[];
   videoUrl: string;
+  /**
+   * Increments when `nowPlaying.clipId` changes so the player remounts for
+   * the same YouTube id (re-queue) or when jumping back to a past clip.
+   */
+  playbackInstance: number;
 };
 
 const initialState: RoomWatchState = {
@@ -29,11 +44,30 @@ const initialState: RoomWatchState = {
   cues: [],
   past: [],
   videoUrl: "",
+  playbackInstance: 0,
 };
+
+function nextPlaybackInstance(
+  prev: RoomWatchState,
+  nextNowPlaying: RoomQueueEntry | null,
+): number {
+  const a = prev.nowPlaying?.clipId ?? null;
+  const b = nextNowPlaying?.clipId ?? null;
+  if (a === b) return prev.playbackInstance;
+  return prev.playbackInstance + 1;
+}
+
+function hasClipId(state: RoomWatchState, clipId: string): boolean {
+  if (state.nowPlaying?.clipId === clipId) return true;
+  if (state.past.some((e) => e.clipId === clipId)) return true;
+  if (state.cues.some((e) => e.clipId === clipId)) return true;
+  return false;
+}
 
 type RoomWatchAction =
   | { type: "SET_VIDEO_URL"; value: string }
   | { type: "ADD_VIDEO"; entry: RoomQueueEntry }
+  | { type: "SYNC_REMOTE_QUEUE"; clips: RoomQueueEntry[] }
   | { type: "CUE_ENDED" }
   | {
       type: "JUMP_IN_QUEUE";
@@ -47,14 +81,41 @@ function roomWatchReducer(
   switch (action.type) {
     case "SET_VIDEO_URL":
       return { ...state, videoUrl: action.value };
+    case "SYNC_REMOTE_QUEUE": {
+      const remote = action.clips;
+      if (remote.length === 0) return state;
+
+      const known = new Set<string>();
+      state.past.forEach((e) => known.add(e.clipId));
+      state.cues.forEach((e) => known.add(e.clipId));
+      if (state.nowPlaying) known.add(state.nowPlaying.clipId);
+
+      if (!state.sessionStarted) {
+        const nowPlaying = remote[0]!;
+        return {
+          ...state,
+          sessionStarted: true,
+          nowPlaying,
+          cues: remote.slice(1),
+          videoUrl: state.videoUrl,
+          playbackInstance: nextPlaybackInstance(state, nowPlaying),
+        };
+      }
+
+      const toAppend = remote.filter((e) => !known.has(e.clipId));
+      if (toAppend.length === 0) return state;
+      return { ...state, cues: [...state.cues, ...toAppend] };
+    }
     case "ADD_VIDEO": {
       const { entry } = action;
+      if (hasClipId(state, entry.clipId)) return state;
       if (!state.sessionStarted) {
         return {
           ...state,
           sessionStarted: true,
           nowPlaying: entry,
           videoUrl: "",
+          playbackInstance: nextPlaybackInstance(state, entry),
         };
       }
       if (state.nowPlaying) {
@@ -68,6 +129,7 @@ function roomWatchReducer(
         ...state,
         nowPlaying: entry,
         videoUrl: "",
+        playbackInstance: nextPlaybackInstance(state, entry),
       };
     }
     case "CUE_ENDED": {
@@ -78,6 +140,7 @@ function roomWatchReducer(
           ...state,
           nowPlaying: null,
           past: [...state.past, current],
+          playbackInstance: nextPlaybackInstance(state, null),
         };
       }
       const [next, ...rest] = state.cues;
@@ -86,6 +149,7 @@ function roomWatchReducer(
         nowPlaying: next,
         cues: rest,
         past: [...state.past, current],
+        playbackInstance: nextPlaybackInstance(state, next),
       };
     }
     case "JUMP_IN_QUEUE": {
@@ -105,17 +169,20 @@ function roomWatchReducer(
           past: head,
           nowPlaying: target,
           cues: cuesRebuild,
+          playbackInstance: nextPlaybackInstance(state, target),
         };
       }
       const { index } = action.payload;
       if (index < 0 || index >= state.cues.length) return state;
       if (!state.nowPlaying) return state;
       const skipped = [state.nowPlaying, ...state.cues.slice(0, index)];
+      const jumpNext = state.cues[index]!;
       return {
         ...state,
         past: [...state.past, ...skipped],
-        nowPlaying: state.cues[index]!,
+        nowPlaying: jumpNext,
         cues: state.cues.slice(index + 1),
+        playbackInstance: nextPlaybackInstance(state, jumpNext),
       };
     }
     default:
@@ -125,7 +192,30 @@ function roomWatchReducer(
 
 export function RoomShell({ roomId, roomName }: RoomShellProps) {
   const [state, dispatch] = useReducer(roomWatchReducer, initialState);
-  const { displayName } = useAnonymousUser();
+  const { displayName, userId } = useAnonymousUser();
+  const roomDoc = useRoomDocument(roomId);
+  const roomMembers = useRoomMembers(roomId);
+  const dispatchRef = useRef(dispatch);
+  dispatchRef.current = dispatch;
+
+  const onRemoteClips = useCallback((clips: RoomQueueEntry[]) => {
+    dispatchRef.current({ type: "SYNC_REMOTE_QUEUE", clips });
+  }, []);
+
+  useRoomQueueSubscription(roomId, onRemoteClips);
+
+  useEffect(() => {
+    if (!roomDoc?.exists || !userId.trim() || !roomDoc.creatorId) return;
+    const name = displayName.trim() || "Anonymous";
+    void ensureRoomMemberForSession({
+      roomId,
+      userId: userId.trim(),
+      userName: name,
+      creatorId: roomDoc.creatorId,
+    }).catch(() => {
+      /* non-fatal: roster may still show others */
+    });
+  }, [roomId, roomDoc?.exists, roomDoc?.creatorId, userId, displayName]);
 
   const phase = useMemo<"default" | "playing" | "stopped">(() => {
     if (!state.sessionStarted) return "default";
@@ -133,7 +223,14 @@ export function RoomShell({ roomId, roomName }: RoomShellProps) {
     return "stopped";
   }, [state.sessionStarted, state.nowPlaying]);
 
-  const handleAddVideo = useCallback(() => {
+  const ambientVideoId = useMemo(() => {
+    if (!state.sessionStarted) return DEFAULT_ROOM_YOUTUBE_VIDEO_ID;
+    if (state.nowPlaying?.videoId) return state.nowPlaying.videoId;
+    const last = state.past[state.past.length - 1];
+    return last?.videoId ?? null;
+  }, [state.sessionStarted, state.nowPlaying, state.past]);
+
+  const handleAddVideo = useCallback(async () => {
     const trimmed = state.videoUrl.trim();
     if (!trimmed) return;
     const id = extractYouTubeVideoId(trimmed);
@@ -142,11 +239,22 @@ export function RoomShell({ roomId, roomName }: RoomShellProps) {
       return;
     }
     const addedByName = displayName.trim() || "Anonymous";
-    dispatch({
-      type: "ADD_VIDEO",
-      entry: { videoId: id, addedByName },
-    });
-  }, [state.videoUrl, displayName]);
+    const queueUserId = userId.trim() || "unknown";
+    try {
+      const clipId = await addRoomQueueEntry({
+        roomId,
+        youtubeLink: trimmed,
+        userId: queueUserId,
+        username: addedByName,
+      });
+      dispatch({
+        type: "ADD_VIDEO",
+        entry: { clipId, videoId: id, addedByName },
+      });
+    } catch {
+      toast.error("Could not save this clip to the room queue.");
+    }
+  }, [state.videoUrl, displayName, roomId, userId]);
 
   const handleCueEnded = useCallback(() => {
     dispatch({ type: "CUE_ENDED" });
@@ -159,23 +267,61 @@ export function RoomShell({ roomId, roomName }: RoomShellProps) {
     [],
   );
 
+  const handleRoomPrivateChange = useCallback(
+    async (next: boolean) => {
+      try {
+        await updateRoomPrivate({ roomId, private: next });
+      } catch {
+        toast.error("Could not update room visibility.");
+      }
+    },
+    [roomId],
+  );
+
+  const roomPrivateToggle =
+    roomDoc?.exists &&
+    userId.length > 0 &&
+    roomDoc.creatorId === userId
+      ? {
+          isPrivate: roomDoc.isPrivate,
+          disabled: false,
+          onChange: handleRoomPrivateChange,
+        }
+      : undefined;
+
+  /** Creators get `?name=`; joiners only have `/room/{id}` — fall back to Firestore `roomName`. */
+  const resolvedHeaderRoomName = useMemo(() => {
+    const fromUrl = roomName?.trim();
+    if (fromUrl) return fromUrl;
+    if (roomDoc?.exists) {
+      const fromDoc = roomDoc.roomName.trim();
+      if (fromDoc) return fromDoc;
+    }
+    return null;
+  }, [roomName, roomDoc?.exists, roomDoc?.roomName]);
+
   return (
-    <>
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden text-foreground">
+      <RoomAmbientBackdrop videoId={ambientVideoId} />
       <RoomPageHeader
         roomId={roomId}
-        roomName={roomName}
+        roomName={resolvedHeaderRoomName}
         videoUrl={state.videoUrl}
         onVideoUrlChange={(value) =>
           dispatch({ type: "SET_VIDEO_URL", value })
         }
         onAddVideo={handleAddVideo}
+        roomPrivateToggle={roomPrivateToggle}
+        roomMembers={roomMembers}
       />
-      <main className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <main className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden">
         <RoomWatchLayout
           player={
             <RoomYouTubePlayer
               phase={phase}
               videoId={state.nowPlaying?.videoId ?? null}
+              clipId={state.nowPlaying?.clipId ?? null}
+              playbackInstance={state.playbackInstance}
               onCueEnded={handleCueEnded}
             />
           }
@@ -192,6 +338,6 @@ export function RoomShell({ roomId, roomName }: RoomShellProps) {
           }
         />
       </main>
-    </>
+    </div>
   );
 }

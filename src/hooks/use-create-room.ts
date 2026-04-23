@@ -9,7 +9,8 @@ export type CreateRoomResult =
   | { ok: false; error: string };
 
 /**
- * Creates `rooms/{uuid}` plus a `room-members` row (creator as ownerAdmin),
+ * Creates `rooms/{roomId}`, `room-members/{roomId}`, and owner row at
+ * `room-members/{roomId}/items/{creatorId}`,
  * then returns the room id for navigation.
  */
 export function useCreateRoom() {

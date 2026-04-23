@@ -10,33 +10,80 @@ service cloud.firestore {
           'creatorId',
           'creatorName',
           'roomName',
+          'private',
           'createdAt',
         ])
         && request.resource.data.creatorId is string
         && request.resource.data.creatorName is string
         && request.resource.data.roomName is string
         && request.resource.data.roomName.size() > 0
-        && request.resource.data.roomName.size() <= 200;
-      allow update, delete: if false;
+        && request.resource.data.roomName.size() <= 200
+        && request.resource.data.private is bool;
+      // Only `private` may change; other fields stay as written at create.
+      // (Caller identity is not tied to Firebase Auth yet — tighten for production.)
+      allow update: if request.resource.data.creatorId == resource.data.creatorId
+        && request.resource.data.creatorName == resource.data.creatorName
+        && request.resource.data.roomName == resource.data.roomName
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.private is bool;
+      allow delete: if false;
     }
 
-    match /room-members/{memberId} {
+    // room-members/{roomId} — lightweight parent for the room (optional stub).
+    match /room-members/{roomId} {
       allow read: if true;
-      allow create: if request.resource.data.keys().hasAll([
+      allow create, update: if roomId.size() > 0
+        && roomId.size() <= 200
+        && request.resource.data.keys().hasOnly(['roomId'])
+        && request.resource.data.roomId == roomId;
+      allow delete: if false;
+    }
+
+    // room-members/{roomId}/items/{userId} — one member document per user id.
+    match /room-members/{roomId}/items/{userId} {
+      allow read: if true;
+      allow create: if userId == request.resource.data.userID
+        && roomId.size() > 0
+        && roomId.size() <= 200
+        && request.resource.data.keys().hasAll([
           'roomId',
           'access',
           'role',
           'userID',
           'userName',
         ])
-        && request.resource.data.roomId is string
-        && request.resource.data.roomId.size() > 0
+        && request.resource.data.roomId == roomId
         && request.resource.data.access == true
-        && request.resource.data.role == 'ownerAdmin'
+        && request.resource.data.role in ['ownerAdmin', 'member']
         && request.resource.data.userID is string
         && request.resource.data.userName is string
         && request.resource.data.userName.size() > 0
         && request.resource.data.userName.size() <= 200;
+      allow update, delete: if false;
+    }
+
+    // room-queue/{roomId}/items/{clipId} — room id in path; clipId is client UUID per clip.
+    match /room-queue/{roomId}/items/{clipId} {
+      allow read: if true;
+      allow create: if roomId.size() > 0
+        && roomId.size() <= 200
+        && request.resource.data.keys().hasAll([
+          'addedAt',
+          'userId',
+          'username',
+          'youtubeLink',
+        ])
+        && request.resource.data.userId is string
+        && request.resource.data.userId.size() > 0
+        && request.resource.data.userId.size() <= 200
+        && request.resource.data.username is string
+        && request.resource.data.username.size() > 0
+        && request.resource.data.username.size() <= 200
+        && request.resource.data.youtubeLink is string
+        && request.resource.data.youtubeLink.size() > 0
+        && request.resource.data.youtubeLink.size() <= 2048
+        && clipId.size() > 0
+        && clipId.size() <= 128;
       allow update, delete: if false;
     }
   }

@@ -1,10 +1,20 @@
 "use client";
 
-import { useContext } from "react";
+import { useContext, type ReactNode } from "react";
 import { AppIcon } from "@/components/icons/AppIcon";
 import { ThemeContext } from "@/components/client/theme/ThemeContext";
 
-export function HomeHeaderActions() {
+type HomeHeaderActionsProps = {
+  /** Left of private toggle / theme (e.g. member facepile). */
+  beforePrivateToggle?: ReactNode;
+  /** Rendered to the left of the theme switcher (e.g. room private toggle). */
+  beforeTheme?: ReactNode;
+};
+
+export function HomeHeaderActions({
+  beforePrivateToggle,
+  beforeTheme,
+}: HomeHeaderActionsProps) {
   const ctx = useContext(ThemeContext);
   if (!ctx) {
     throw new Error("HomeHeaderActions requires ThemeProvider");
@@ -14,6 +24,8 @@ export function HomeHeaderActions() {
 
   return (
     <div className="flex shrink-0 items-center gap-2 sm:gap-2.5">
+      {beforePrivateToggle}
+      {beforeTheme}
       <button
         type="button"
         tabIndex={-1}

@@ -7,9 +7,14 @@ import {
   useEffect,
   useState,
 } from "react";
-import { ensureAnonymousUser, getDisplayName } from "@/lib/anonymous-user";
+import {
+  ensureAnonymousUser,
+  getAnonymousUserId,
+  getDisplayName,
+} from "@/lib/anonymous-user";
 
 type AnonymousUserContextValue = {
+  userId: string;
   displayName: string;
   setDisplayName: (value: string) => void;
 };
@@ -25,10 +30,12 @@ export function AnonymousUserProvider({
 }) {
   /** `null` until we have read from `localStorage` (avoids persisting "" on first paint). */
   const [displayName, setDisplayNameState] = useState<string | null>(null);
+  const [userId, setUserId] = useState("");
 
   useEffect(() => {
     ensureAnonymousUser();
     setDisplayNameState(getDisplayName());
+    setUserId(getAnonymousUserId());
   }, []);
 
   const setDisplayName = useCallback((value: string) => {
@@ -37,7 +44,11 @@ export function AnonymousUserProvider({
 
   return (
     <AnonymousUserContext.Provider
-      value={{ displayName: displayName ?? "", setDisplayName }}
+      value={{
+        userId,
+        displayName: displayName ?? "",
+        setDisplayName,
+      }}
     >
       {children}
     </AnonymousUserContext.Provider>
